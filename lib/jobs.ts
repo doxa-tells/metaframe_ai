@@ -1,13 +1,14 @@
 import "server-only";
 import { randomUUID } from "crypto";
 import {
-  GenRequest, Kind, ProviderId, buildHiggsfieldBody, buildArkImageBody, buildArkVideoBody, arkVideoActualUsd, estimateCost, getModel, getMode, validateRequest, normalizeRequest, resolveRequest, buildOmniPlan, ARK_MODEL_IDS,
+  GenRequest, Kind, ProviderId, buildHiggsfieldBody, buildArkImageBody, buildArkVideoBody, arkVideoActualUsd, buildWanBody, wanActualUsd, WAN_MODEL_IDS, estimateCost, getModel, getMode, validateRequest, normalizeRequest, resolveRequest, buildOmniPlan, ARK_MODEL_IDS,
 } from "./models";
 import { describeNetError } from "./net";
 import { putFile, putJSON, putPrivateJSON, readPrivateJSON, listItems, readJSON, deleteItems, readLocalFile, toAbsolute, localKeyOf, isOwnMediaUrl, OWN_MEDIA_ERROR, StoredItem } from "./storage";
 import * as hf from "./providers/higgsfield";
 import { nanoBananaGenerate, nanoModelId, fetchAsInline, omniSubmit, omniStatus, omniDownload, omniCancel, omniDelete, INLINE_IMAGE_MAX, INLINE_VIDEO_MAX } from "./providers/google";
 import * as ark from "./providers/byteplus";
+import * as wan from "./providers/alibaba";
 import { withBase } from "./base";
 
 export type JobStatus = "queued" | "in_progress" | "completed" | "failed" | "nsfw" | "canceled";
@@ -22,7 +23,7 @@ export type JobRecord = {
   params: Record<string, unknown>;
   inputs: Record<string, string[]>;
   cost: number;
-  provider: "google" | "higgsfield" | "byteplus" | "mock";
+  provider: "google" | "higgsfield" | "byteplus" | "alibaba" | "mock";
   providerRequestId?: string;
   status: JobStatus;
   outputs: JobOutput[];
@@ -190,7 +191,8 @@ async function runSync(base: JobRecord, work: () => Promise<Partial<JobRecord>>)
 export type JobOwner = { id?: string; uid?: string; souls?: string[]; credits?: number; active?: ActiveMark[] };
 
 export async function createJob(raw: GenRequest, origin: string, who: JobOwner = {}): Promise<JobRecord> {
-  const norm = normalizeRequest(raw);
+  // Без uid запрос пришёл от владельца: ему доступны и модели на проверке
+  const norm = normalizeRequest(raw, { owner: !who.uid });
   if (!norm.ok) throw new hf.ProviderError(norm.error, 400);
   const asked = norm.req;
   const err = validateRequest(asked);
@@ -367,6 +369,14 @@ async function submitAsync(base: JobRecord, req: GenRequest, origin: string): Pr
     return { providerRequestId: `ark:${taskId}`, cost };
   }
 
+  if (model.provider === "alibaba") {
+    // Alibaba сам скачивает референсы по ссылкам: хранилище студии отдаёт uploads/ и out/ без секрета
+    const inputs: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(req.inputs ?? {})) inputs[k] = await Promise.all((v ?? []).filter(Boolean).map((u) => toProviderUrl(u, origin)));
+    const taskId = await wan.wanSubmit(buildWanBody({ ...req, inputs }, wan.wanModelId(model.id, WAN_MODEL_IDS[model.id])));
+    return { providerRequestId: `wan:${taskId}` };
+  }
+
   // Higgsfield: ключ идемпотентности — id задачи, повторная отправка не создаёт вторую генерацию
   const absInputs: Record<string, string[]> = {};
   for (const [k, v] of Object.entries(req.inputs ?? {})) absInputs[k] = (v ?? []).filter(Boolean).map((u) => toAbsolute(u, origin));
@@ -417,10 +427,10 @@ async function finalize(id: string, patch: Partial<JobRecord>): Promise<JobRecor
 // На каждую незавершённую задачу в хранилище лежит метка pending-index/<id>~<полоса>~<r|q>.json.
 // Имя метки говорит всё нужное, поэтому один листинг папки даёт полную картину без чтения файлов:
 //   — чья задача и какого вида (из id) → сколько генераций пользователь ведёт одновременно;
-//   — полоса: s — синхронная (без потолка), h — Higgsfield, b — видео BytePlus, g — видео Google, m — тестовый режим;
+//   — полоса: s — синхронная (без потолка), h — Higgsfield, b — видео BytePlus, a — видео Alibaba, g — видео Google, m — тестовый режим;
 //   — r — занимает слот провайдера (или вот-вот займёт), q — ждёт в очереди студии.
 // По этим же меткам сервер сам доводит задачи, даже если вкладку закрыли (sweepPending).
-export type Lane = "s" | "g" | "h" | "x" | "b" | "f" | "m";
+export type Lane = "s" | "g" | "h" | "x" | "b" | "f" | "a" | "m";
 export type ActiveMark = { id: string; kind: Kind; uid: string; lane: Lane | "?"; queued: boolean; at: number; item: StoredItem };
 
 // Полоса — отдельный счётчик одновременных задач у провайдера. У BytePlus лимит считается на модель,
@@ -430,21 +440,24 @@ export function laneOf(model: { id?: string; provider: ProviderId; kind: Kind })
   if (model.provider === "higgsfield") return model.id === "magi-2" ? "x" : "h";
   if (model.kind === "image") return "s";
   if (model.provider === "google") return "g";
+  if (model.provider === "alibaba") return "a";
   return model.id === "seedance-2.5-flash" ? "f" : "b";
 }
 // Сколько задач студия держит у провайдера одновременно (сверх этого — очередь). Меняется переменными
 // CAP_HIGGSFIELD, CAP_BYTEPLUS, CAP_BYTEPLUS_FLASH, CAP_GOOGLE: ставьте чуть ниже лимита одновременных задач в консоли провайдера
 // (BytePlus, аккаунт организации: по 10 на Seedance 2.5 и на Seedance 2.5 Flash — отсюда 8 по умолчанию)
 // MAGI-2: Higgsfield ведёт одну генерацию за раз, вторая ждёт у них — так между задачами нет простоя (CAP_HIGGSFIELD_MAGI)
-const LANE_ENV: Record<string, string> = { g: "GOOGLE", h: "HIGGSFIELD", x: "HIGGSFIELD_MAGI", b: "BYTEPLUS", f: "BYTEPLUS_FLASH", m: "MOCK" };
-const LANE_DEFAULT: Record<string, number> = { x: 2 };
+const LANE_ENV: Record<string, string> = { g: "GOOGLE", h: "HIGGSFIELD", x: "HIGGSFIELD_MAGI", b: "BYTEPLUS", f: "BYTEPLUS_FLASH", a: "ALIBABA", m: "MOCK" };
+// HappyWan: в консоли Model Studio у модели лимит «Concurrency: 1» (09.12.2026) — одна задача за раз, остальные ждут
+// в очереди студии. Alibaba поднимет лимит — поднять CAP_ALIBABA
+const LANE_DEFAULT: Record<string, number> = { x: 2, a: 1 };
 export function laneCap(lane: Lane | "?"): number {
   if (!LANE_ENV[lane]) return Infinity;
   const n = Number(process.env[`CAP_${LANE_ENV[lane]}`]);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : LANE_DEFAULT[lane] ?? 8;
 }
 
-const MARK_RE = /^pending-index\/((?:image|video)_\d{13}_[a-f0-9]{8}(?:_u[a-f0-9]{10})?)(?:~([sghxbfm])~([rq]))?\.json$/;
+const MARK_RE = /^pending-index\/((?:image|video)_\d{13}_[a-f0-9]{8}(?:_u[a-f0-9]{10})?)(?:~([sghxbfam])~([rq]))?\.json$/;
 const markPath = (id: string, lane: Lane, queued: boolean) => `pending-index/${id}~${lane}~${queued ? "q" : "r"}.json`;
 const createdAtOf = (id: string) => 9_999_999_999_999 - Number(id.split("_")[1]);
 // Метка без движения дольше этого срока слот не держит (задача зависла или метку не убрали — её подберёт sweepPending)
@@ -734,6 +747,30 @@ export async function pollJob(id: string, providerRequestId: string): Promise<Pa
     const done = await finalize(id, { status: st2, outputs: outs, error: err2, ...(real ? { cost: real } : {}) });
     return done ?? { id, status: st2, outputs: outs, error: err2 };
   }
+  if (providerRequestId.startsWith("wan:")) {
+    const ws = await wan.wanStatus(providerRequestId.slice(4));
+    // UNKNOWN — Alibaba не знает задачу (хранит их 24 часа). Сразу после запуска так бывает, пока задача не дошла
+    // до их учёта, поэтому первые 3 минуты ждём; дальше закрываем ошибкой, и кредиты возвращаются
+    if (ws.status === "unknown") {
+      if (Date.now() - createdAtOf(id) < 180_000) return { id, status: "queued" };
+      const msg = "Задача не найдена у Alibaba (провайдер её не сохранил) — запустите генерацию заново";
+      const done = await finalize(id, { status: "failed", error: msg });
+      return done ?? { id, status: "failed", error: msg };
+    }
+    if (!TERMINAL.includes(ws.status)) return { id, status: ws.status };
+    const outs: JobOutput[] = ws.videoUrl ? [{ url: ws.videoUrl, type: "video" }] : [];
+    const st4: JobStatus = ws.status === "completed" && !outs.length ? "failed" : ws.status;
+    const err4 = st4 === "completed" ? undefined : ws.error || (st4 === "canceled" ? "Отменено" : "Alibaba не вернул видео");
+    // Сколько Alibaba списал на самом деле: по секундам из ответа, а не по нашей оценке
+    let real: number | null = null;
+    if (st4 === "completed") {
+      const f = await findJobFiles(id).catch(() => null);
+      const rec = f?.pending ? await readJSON<JobRecord>(f.pending).catch(() => null) : null;
+      if (rec) real = wanActualUsd(rec.modelId, rec.params ?? {}, ws);
+    }
+    const done = await finalize(id, { status: st4, outputs: outs, error: err4, ...(real ? { cost: real } : {}) });
+    return done ?? { id, status: st4, outputs: outs, error: err4 };
+  }
   let st: hf.HfStatus;
   try {
     st = await hf.getStatus(providerRequestId);
@@ -757,6 +794,17 @@ export async function cancelJob(providerRequestId: string): Promise<void> {
   if (providerRequestId.startsWith("ark:")) {
     // Задачи уже нет у BytePlus — считаем отменённой, а не ошибкой
     try { await ark.seedanceCancel(providerRequestId.slice(4)); } catch (e) { if ((e as hf.ProviderError).status !== 404) throw e; }
+    return;
+  }
+  if (providerRequestId.startsWith("wan:")) {
+    // Alibaba отменяет только задачу, которая ещё ждёт очереди. Запущенную он доведёт и посчитает — отмену не подтверждаем,
+    // иначе студия вернула бы кредиты за видео, которое всё равно оплачено
+    try { await wan.wanCancel(providerRequestId.slice(4)); } catch (e) {
+      const pe = e as hf.ProviderError;
+      if (pe.status === 404) return;
+      if (/UnsupportedOperation/i.test(pe.message)) throw new hf.ProviderError("HappyWan уже выполняет задачу — на этом этапе Alibaba её не отменяет. Дождитесь результата", 409);
+      throw e;
+    }
     return;
   }
   if (providerRequestId.startsWith("omni:")) { await omniCancel(providerRequestId.slice(5)); return; }

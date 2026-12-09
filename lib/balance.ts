@@ -5,8 +5,8 @@ import { listItems, putJSON, readJSON } from "./storage";
 import { listUsers } from "./users";
 
 // Баланс по провайдерам: пользователь вводит текущий остаток, студия вычитает стоимость генераций после этого момента.
-// (У Google, BytePlus и Higgsfield нет API остатка по обычным ключам.)
-export const PROVIDERS: ProviderId[] = ["google", "byteplus", "higgsfield"];
+// (У Google, BytePlus, Alibaba и Higgsfield нет API остатка по обычным ключам.)
+export const PROVIDERS: ProviderId[] = ["google", "byteplus", "alibaba", "higgsfield"];
 type Entry = { amount: number; since: number };
 type Store = Partial<Record<ProviderId, Entry>>;
 export type BalanceRow = { provider: ProviderId; amount: number | null; since: number | null; spent: number; left: number | null; count: number };

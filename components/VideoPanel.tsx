@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { InputSpec, ModeSpec, ModelSpec, ParamSpec } from "@/lib/models";
-import { formatUsd, REF_VIDEO_SEC, SRC_DURATION } from "@/lib/models";
+import { billsRefVideo, formatUsd, REF_VIDEO_SEC, SRC_DURATION } from "@/lib/models";
 import { listPresetsApi, precheckApi, type Preset } from "@/lib/client";
 import { useApp } from "./AppContext";
 import { Icon } from "./Icon";
@@ -148,13 +148,15 @@ export function VideoPanel(p: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [srcUrl, p.mode.source]);
 
-  // Seedance (BytePlus) берёт деньги и за секунды видео-референсов: считаем их сумму, чтобы цена на кнопке была настоящей.
-  // Сервер при запуске пересчитывает её сам
-  const refVideoUrls = needsPrecheck ? (p.inputs.video_urls ?? []).filter(Boolean) : [];
+  // Seedance (BytePlus) и HappyWan (Alibaba) берут деньги и за секунды видео-референсов: считаем их сумму,
+  // чтобы цена на кнопке была настоящей. Сервер при запуске пересчитывает её сам
+  const billsRef = billsRefVideo(p.model);
+  const refMax = p.model.provider === "alibaba" ? 45 : 30;
+  const refVideoUrls = billsRef ? (p.inputs.video_urls ?? []).filter(Boolean) : [];
   const refVideoSig = refVideoUrls.join("|");
   const refVideoSec = Number(p.params[REF_VIDEO_SEC]) || 0;
   useEffect(() => {
-    if (!needsPrecheck) return;
+    if (!billsRef) return;
     if (!refVideoUrls.length) { if (refVideoSec) onParamRef.current(REF_VIDEO_SEC, null); return; }
     let off = false;
     const els = refVideoUrls.map((u) => new Promise<number>((resolve) => {
@@ -163,8 +165,8 @@ export function VideoPanel(p: Props) {
       v.muted = true;
       // Длину не узнали — считаем по пределу одного референса, как сервер
       const fin = (n: number) => { resolve(n); v.removeAttribute("src"); v.load(); };
-      v.addEventListener("loadedmetadata", () => fin(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 30), { once: true });
-      v.addEventListener("error", () => fin(30), { once: true });
+      v.addEventListener("loadedmetadata", () => fin(Number.isFinite(v.duration) && v.duration > 0 ? v.duration : refMax), { once: true });
+      v.addEventListener("error", () => fin(refMax), { once: true });
       v.src = u;
     }));
     Promise.all(els).then((list) => {
@@ -174,7 +176,7 @@ export function VideoPanel(p: Props) {
     });
     return () => { off = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refVideoSig, needsPrecheck, p.model.id, p.mode.id]);
+  }, [refVideoSig, billsRef, p.model.id, p.mode.id]);
 
   // Каталог стилей (Genjutsu Restyle)
   const presetSpec = p.mode.params.find((x) => x.type === "preset");

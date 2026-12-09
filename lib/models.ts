@@ -3,7 +3,7 @@
 
 export type Kind = "image" | "video";
 export type MediaKind = "image" | "video" | "audio";
-export type ProviderId = "google" | "higgsfield" | "byteplus";
+export type ProviderId = "google" | "higgsfield" | "byteplus" | "alibaba";
 
 export type Option = { value: string; label: string };
 
@@ -50,6 +50,9 @@ export const refVideoSeconds = (p: Record<string, unknown> | undefined): number 
   const d = Number(p?.[REF_VIDEO_SEC]);
   return Number.isFinite(d) && d > 0 ? Math.min(600, d) : 0;
 };
+// Провайдеры, которые берут деньги и за секунды видео-референсов (BytePlus, Alibaba): их сумму считает сервер
+export const billsRefVideo = (m: { provider: ProviderId; kind: Kind }): boolean =>
+  m.kind === "video" && (m.provider === "byteplus" || m.provider === "alibaba");
 
 export type ModelSpec = {
   id: string;
@@ -326,6 +329,80 @@ const seedanceFlash: ModelSpec = {
     inputs: m.inputs.map((i) => (SDF_MAX[i.key] ? { ...i, max: SDF_MAX[i.key] } : i)),
     params: m.params.map((x) => (x.key === "resolution" ? SDF_RES : x)),
   })),
+};
+
+// ---------- HappyWan (Alibaba Cloud Model Studio напрямую) ----------
+// Прайс Model Studio, регион Сингапур, доллары за секунду (страница model-pricing, 09.12.2026;
+// перед открытием модели пользователям сверить с консолью: Model Studio → Models → HappyWan).
+// Оплачиваются секунды результата и секунды видео-референсов (вход — по своему тарифу); звук на цену не влияет,
+// неудачные запросы бесплатны. Prime — быстрая версия той же модели, результат у неё дороже
+const HW_RATE: Record<string, { in: Record<string, number>; out: Record<string, number> }> = {
+  "happywan": { in: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 }, out: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 } },
+  "happywan-prime": { in: { "480p": 0.0408, "720p": 0.084, "1080p": 0.168 }, out: { "480p": 0.068, "720p": 0.14, "1080p": 0.28 } },
+};
+const hwRate = (modelId: string, res: string) => {
+  const r = HW_RATE[modelId] ?? HW_RATE["happywan"];
+  return { in: r.in[res] ?? r.in["720p"], out: r.out[res] ?? r.out["720p"] };
+};
+function wanVideoUsd(modelId: string, p: Record<string, unknown>): number {
+  const r = hwRate(modelId, String(p.resolution ?? "720p"));
+  return r.out * Number(p.duration ?? 5) + r.in * refVideoSeconds(p);
+}
+// Фактическая стоимость по секундам из ответа Alibaba (usage) — в историю задачи пишем её, а не оценку.
+// sr — разрешение, которое Alibaba реально отдал (480, 720, 1080); нет его — берём заказанное
+export function wanActualUsd(modelId: string, params: Record<string, unknown>, use: { inSec?: number; outSec?: number; sr?: number }): number | null {
+  if (!HW_RATE[modelId] || !use.outSec) return null;
+  const r = hwRate(modelId, use.sr ? `${use.sr}p` : String(params.resolution ?? "720p"));
+  return Math.round((r.out * use.outSec + r.in * (use.inSec ?? 0)) * 10000) / 10000;
+}
+const HW_DUR = { key: "duration", label: "Длительность", type: "slider", min: 2, max: 45, step: 1, default: 5, unit: "с" } as const;
+
+const happywan: ModelSpec = {
+  id: "happywan",
+  name: "HappyWan",
+  vendor: "Alibaba",
+  kind: "video",
+  provider: "alibaba",
+  // 09.12.2026: модель подключена по документации, боевого запуска ещё не было (нет ключа Alibaba).
+  // Пока владелец не проверит запуск и цену в консоли Model Studio, её видит только он; после проверки — убрать эту строку
+  ownerOnly: true,
+  description: "До 45 секунд, звук, до 70 референсов",
+  badge: "NEW",
+  priceNote: "Alibaba Model Studio: $0.05/с 480p, $0.10/с 720p, $0.20/с 1080p. Секунды видео-референсов оплачиваются по тому же тарифу",
+  price: (_m, p) => wanVideoUsd("happywan", p),
+  modes: [
+    {
+      id: "reference", label: "Промпт и референсы", promptRequired: false, textFallback: "text",
+      inputs: [
+        { key: "image_urls", label: "Изображения", kind: "image", max: 50 },
+        { key: "video_urls", label: "Видео (2–45 с)", kind: "video", max: 10 },
+        { key: "audio_urls", label: "Аудио (wav/mp3)", kind: "audio", max: 10 },
+      ],
+      params: [HW_DUR, SD_RES, SD_AR, SD_AUDIO],
+      refToken: (k, n) => `${k === "image" ? "Image" : k === "video" ? "Video" : "Audio"} ${n}`,
+      hint: "Референсы необязательны — без них видео строится по промпту. Ссылки: Image 1, Video 1, Audio 1. Видео и аудио — в сумме не длиннее 45 с каждого вида",
+    },
+    {
+      id: "image", label: "Кадр → видео", promptRequired: false,
+      inputs: [
+        { key: "image_url", label: "Первый кадр", kind: "image", max: 1, single: true, required: true },
+        { key: "end_image_url", label: "Последний кадр", kind: "image", max: 1, single: true },
+      ],
+      params: [HW_DUR, SD_RES, SD_AUDIO],
+      hint: "Формат берётся из первого кадра",
+    },
+    { id: "text", label: "Текст → видео", hidden: true, promptRequired: true, inputs: [], params: [HW_DUR, SD_RES, SD_AR, SD_AUDIO] },
+  ],
+};
+
+// Быстрая версия: те же возможности и входы, результат приходит быстрее и стоит дороже
+const happywanPrime: ModelSpec = {
+  ...happywan,
+  id: "happywan-prime",
+  name: "HappyWan Prime",
+  description: "Быстрая версия HappyWan: до 45 секунд, звук, до 70 референсов",
+  priceNote: "Alibaba Model Studio: $0.068/с 480p, $0.14/с 720p, $0.28/с 1080p. Секунды видео-референсов: $0.041 / $0.084 / $0.168",
+  price: (_m, p) => wanVideoUsd("happywan-prime", p),
 };
 
 // ---------- Kling 4.0 (через Higgsfield API) ----------
@@ -622,7 +699,7 @@ export function buildOmniPlan(req: GenRequest): {
   return { media, text, responseFormat, task };
 }
 
-export const MODELS: ModelSpec[] = [nanoBanana, nanoBananaPro, nanoBananaLite, seedream55, seedreamLite, seedreamPro, seedreamFlash, soul, soulCinema, seedance, seedanceFlash, magi, kling, omni, genjutsu, genjutsuLight, seedanceHf];
+export const MODELS: ModelSpec[] = [nanoBanana, nanoBananaPro, nanoBananaLite, seedream55, seedreamLite, seedreamPro, seedreamFlash, soul, soulCinema, seedance, seedanceFlash, happywan, happywanPrime, magi, kling, omni, genjutsu, genjutsuLight, seedanceHf];
 // Что можно выбрать для новой генерации (без снятых с каталога)
 export const CATALOG: ModelSpec[] = MODELS.filter((m) => !m.retired);
 export const liveModel = (id: string): ModelSpec | undefined => CATALOG.find((m) => m.id === id);
@@ -684,13 +761,14 @@ export type GenRequest = {
 // — каждое значение своего типа: массив или объект на месте строки не проходит;
 // — входы — только массивы строк и только те, что есть у режима.
 export const MAX_PROMPT = 20_000;
-export function normalizeRequest(raw: GenRequest): { ok: true; req: GenRequest } | { ok: false; error: string } {
+// owner — запрос владельца: ему доступны и модели, которые ещё на проверке (ownerOnly)
+export function normalizeRequest(raw: GenRequest, opts: { owner?: boolean } = {}): { ok: true; req: GenRequest } | { ok: false; error: string } {
   const bad = (error: string) => ({ ok: false as const, error });
   if (!raw || typeof raw !== "object") return bad("Некорректный запрос");
   const model = typeof raw.modelId === "string" ? getModel(raw.modelId) : undefined;
   if (!model) return bad("Неизвестная модель");
   if (model.retired) return bad(`Модель «${model.name}» снята с каталога — выберите другую`);
-  if (model.ownerOnly) return bad(`Модель «${model.name}» пока недоступна — выберите другую`);
+  if (model.ownerOnly && !opts.owner) return bad(`Модель «${model.name}» пока недоступна — выберите другую`);
   const mode = model.modes.find((m) => m.id === raw.modeId);
   if (!mode) return bad("Неизвестный режим");
   if (raw.prompt !== undefined && raw.prompt !== null && typeof raw.prompt !== "string") return bad("Некорректный промпт");
@@ -884,6 +962,48 @@ export function buildArkImageBody(req: GenRequest, model: string, refs: string[]
   if (bg === "opaque") body.background = "opaque";
   if (bg === "transparent") { body.background = "transparent"; body.output_format = "png"; }
   return body;
+}
+
+// ---------- Alibaba Cloud Model Studio ----------
+export const WAN_MODEL_IDS: Record<string, string> = {
+  "happywan": "happywan",
+  "happywan-prime": "happywan-prime",
+};
+
+// Тело запроса HappyWan для /api/v1/services/aigc/video-generation/video-synthesis (входы — публичные URL или data URI).
+// Кадры (first_frame / last_frame) и референсы в одном запросе Alibaba не принимает — у нас это разные режимы.
+// Тип задачи с референсами задаём явно («reference»): при «auto» модель может сама решить, что это правка видео,
+// и потребовать длительность и формат исходника
+export function buildWanBody(req: GenRequest, model: string): Record<string, unknown> {
+  const p = req.params ?? {};
+  const inp = req.inputs ?? {};
+  const media: { type: string; url: string }[] = [];
+  if (req.modeId === "image") {
+    const first = (inp.image_url ?? []).filter(Boolean)[0];
+    const last = (inp.end_image_url ?? []).filter(Boolean)[0];
+    if (first) media.push({ type: "first_frame", url: first });
+    if (last) media.push({ type: "last_frame", url: last });
+  } else if (req.modeId === "reference") {
+    for (const u of (inp.image_urls ?? []).filter(Boolean)) media.push({ type: "reference_image", url: u });
+    for (const u of (inp.video_urls ?? []).filter(Boolean)) media.push({ type: "reference_video", url: u });
+    for (const u of (inp.audio_urls ?? []).filter(Boolean)) media.push({ type: "reference_audio", url: u });
+  }
+  const prompt = (req.prompt ?? "").trim();
+  const input: Record<string, unknown> = {};
+  if (prompt) input.prompt = prompt;
+  if (media.length) input.media = media;
+  return {
+    model,
+    input,
+    parameters: {
+      reference_task_type: req.modeId === "reference" && media.length ? "reference" : "auto",
+      resolution: String(p.resolution ?? "720p").toUpperCase(),
+      ratio: req.modeId === "image" ? "adaptive" : String(p.aspect_ratio ?? "16:9"),
+      duration: Number(p.duration ?? 5),
+      audio: p.generate_audio === undefined ? true : Boolean(p.generate_audio),
+      watermark: false,
+    },
+  };
 }
 
 export function estimateCost(req: GenRequest): number {

@@ -19,7 +19,7 @@ export type AppConfig = {
   mock: boolean;
   storage: "worker" | "blob" | "local";
   storageMissing?: boolean;
-  providers: { google: boolean; higgsfield: boolean; byteplus: boolean; anthropic: boolean };
+  providers: { google: boolean; higgsfield: boolean; byteplus: boolean; alibaba?: boolean; anthropic: boolean };
 };
 
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
@@ -129,7 +129,7 @@ export const saveChat = (c: Partial<ChatRecord> & { name: string }) =>
 export const deleteChatApi = (id: string) => api(`/api/chats?id=${id}`, { method: "DELETE" });
 
 // Баланс по провайдерам (ведётся в студии)
-export type BalanceRow = { provider: "google" | "byteplus" | "higgsfield"; amount: number | null; since: number | null; spent: number; left: number | null; count: number };
+export type BalanceRow = { provider: "google" | "byteplus" | "alibaba" | "higgsfield"; amount: number | null; since: number | null; spent: number; left: number | null; count: number };
 export const getBalances = (fresh = false) => api<{ balances: BalanceRow[] }>(`/api/balance${fresh ? "?fresh=1" : ""}`).then((r) => r.balances);
 export const setBalanceApi = (provider: BalanceRow["provider"], amount: number | null) =>
   api<{ balances: BalanceRow[] }>("/api/balance", { method: "POST", body: JSON.stringify({ provider, amount }) }).then((r) => r.balances);

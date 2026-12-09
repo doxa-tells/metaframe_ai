@@ -7,6 +7,8 @@ export function emblemFor(modelId: string): string {
   if (modelId.startsWith("nano-banana") || modelId.startsWith("gemini")) return asset("emblem-google");
   if (modelId.startsWith("seed")) return asset("emblem-seed");
   if (modelId.startsWith("kling")) return asset("emblem-kling");
+  // Своей эмблемы Alibaba пока нет — показываем знак студии, а не чужую
+  if (modelId.startsWith("happywan")) return asset("logo-chrome");
   return asset("emblem-higgsfield");
 }
 

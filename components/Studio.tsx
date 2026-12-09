@@ -199,7 +199,7 @@ export function Studio({ kind }: { kind: Kind }) {
   // Пользователи видят цену в кредитах, владелец — себестоимость в долларах
   const credits = creditsFor(request);
   const priceText = me.role === "user" ? `${formatCredits(credits)} ${creditsWord(credits)}` : undefined;
-  const KEY_ENV = { google: "GEMINI_API_KEY", byteplus: "ARK_API_KEY", higgsfield: "HF_API_KEY" } as const;
+  const KEY_ENV = { google: "GEMINI_API_KEY", byteplus: "ARK_API_KEY", alibaba: "DASHSCOPE_API_KEY или ALIBABA_WORKSPACE_ID", higgsfield: "HF_API_KEY" } as const;
   const providerReady = !config || config.mock || config.providers[model.provider];
   const missingKey = providerReady ? null : `Не задан ключ ${KEY_ENV[model.provider]} в настройках Vercel`;
 
