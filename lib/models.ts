@@ -380,7 +380,7 @@ const happywan: ModelSpec = {
       ],
       params: [HW_DUR, SD_RES, SD_AR, SD_AUDIO],
       refToken: (k, n) => `${k === "image" ? "Image" : k === "video" ? "Video" : "Audio"} ${n}`,
-      hint: "Референсы необязательны — без них видео строится по промпту. Ссылки: Image 1, Video 1, Audio 1. Видео и аудио — в сумме не длиннее 45 с каждого вида",
+      hint: "Референсы необязательны — без них видео строится по промпту. Ссылки: Image 1, Video 1, Audio 1 (с @ тоже поймёт). Видео и аудио — в сумме не длиннее 45 с каждого вида",
     },
     {
       id: "image", label: "Кадр → видео", promptRequired: false,
@@ -988,7 +988,10 @@ export function buildWanBody(req: GenRequest, model: string): Record<string, unk
     for (const u of (inp.video_urls ?? []).filter(Boolean)) media.push({ type: "reference_video", url: u });
     for (const u of (inp.audio_urls ?? []).filter(Boolean)) media.push({ type: "reference_audio", url: u });
   }
-  const prompt = (req.prompt ?? "").trim();
+  // HappyWan понимает ссылки на референсы в виде «Image 1», «Video 1», «Audio 1» (номер — по порядку внутри своего типа).
+  // Промпты, написанные под Seedance («@Video1», «@image 2»), приводим к этому виду, иначе модель не свяжет текст с файлами
+  const prompt = (req.prompt ?? "").trim().replace(/@(image|video|audio)\s*(\d+)/gi,
+    (_s, k: string, n: string) => `${k[0].toUpperCase()}${k.slice(1).toLowerCase()} ${n}`);
   const input: Record<string, unknown> = {};
   if (prompt) input.prompt = prompt;
   if (media.length) input.media = media;

@@ -448,9 +448,9 @@ export function laneOf(model: { id?: string; provider: ProviderId; kind: Kind })
 // (BytePlus, аккаунт организации: по 10 на Seedance 2.5 и на Seedance 2.5 Flash — отсюда 8 по умолчанию)
 // MAGI-2: Higgsfield ведёт одну генерацию за раз, вторая ждёт у них — так между задачами нет простоя (CAP_HIGGSFIELD_MAGI)
 const LANE_ENV: Record<string, string> = { g: "GOOGLE", h: "HIGGSFIELD", x: "HIGGSFIELD_MAGI", b: "BYTEPLUS", f: "BYTEPLUS_FLASH", a: "ALIBABA", m: "MOCK" };
-// HappyWan: в консоли Model Studio у модели лимит «Concurrency: 1» (09.12.2026) — одна задача за раз, остальные ждут
-// в очереди студии. Alibaba поднимет лимит — поднять CAP_ALIBABA
-const LANE_DEFAULT: Record<string, number> = { x: 2, a: 1 };
+// HappyWan: в консоли Model Studio у модели «Concurrency: 1, Queue Limit: 10» (09.12.2026) — Alibaba ведёт одну задачу,
+// следующая ждёт у него, так между задачами нет простоя; остальные ждут в очереди студии. Поднимут лимит — поднять CAP_ALIBABA
+const LANE_DEFAULT: Record<string, number> = { x: 2, a: 2 };
 export function laneCap(lane: Lane | "?"): number {
   if (!LANE_ENV[lane]) return Infinity;
   const n = Number(process.env[`CAP_${LANE_ENV[lane]}`]);

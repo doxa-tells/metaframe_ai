@@ -44,6 +44,11 @@ export async function POST(req: Request) {
     if (refVideos.length) {
       if (refVideos.some((u) => !isOwnMediaUrl(u))) return NextResponse.json({ error: OWN_MEDIA_ERROR }, { status: 400 });
       const secs = await Promise.all(refVideos.map((u) => videoSeconds(u, requestOrigin(req)).catch(() => null)));
+      // HappyWan принимает видео-референсы только до 45 с в сумме — говорим об этом сразу, а не ошибкой провайдера
+      const known = secs.reduce<number>((a, x) => a + (x && x > 0 ? x : 0), 0);
+      if (model.provider === "alibaba" && known > 45.5) {
+        return NextResponse.json({ error: `Видео-референсы HappyWan — не длиннее 45 с в сумме, сейчас ${Math.round(known)} с. Уберите или обрежьте часть` }, { status: 400 });
+      }
       body.params = { ...body.params, [REF_VIDEO_SEC]: Math.ceil(secs.reduce<number>((a, x) => a + (x && x > 0 ? x : refMax), 0) * 10) / 10 };
     }
     const credits = creditsFor(body);

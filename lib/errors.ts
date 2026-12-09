@@ -12,6 +12,9 @@ export function humanizeError(status: string, raw?: string | null): HumanError {
 
   // Провайдер отказал в запуске самой модели: это не ошибка ключа (хотя код ответа тот же — 403).
   // Пишем только то, что знаем из ответа; причину отказа провайдер не называет
+  // Alibaba: ключ принят, но модель не подключена к аккаунту (нет способа оплаты или доступа к модели)
+  if (has(/AccessDenied\.Unpurchased|Access to model denied/i))
+    return { ...base, kind: "unavailable", title: "Модель не подключена", text: "Alibaba принял ключ, но не открыл модель этому аккаунту", hint: "В консоли Alibaba Cloud привяжите способ оплаты и включите модель. Генерация не стартовала, кредиты не списаны" };
   if (has(/model_unavailable|ModelNotOpen|ModelNotFound|не активирована/i))
     return { ...base, kind: "unavailable", title: "Модель недоступна", text: "Провайдер ответил, что эта модель сейчас недоступна для запуска", hint: "Это ответ провайдера, а не ошибка ключа. Генерация не стартовала, кредиты не списаны" };
   if (has(/Seedance правит видео целиком/))
