@@ -430,8 +430,8 @@ const happywanHf: ModelSpec = {
   id: "happywan-hf",
   name: "HappyWan · Higgsfield",
   provider: "higgsfield",
-  // 09.12.2026: подключена по описанию Higgsfield API, боевого запуска ещё не было. После первой удачной генерации убрать
-  ownerOnly: true,
+  // 09.12.2026: проверена боевой генерацией (5 с, 480p, списано $0.25) — открыта всем
+  ownerOnly: false,
   priceNote: "Higgsfield API: $0.05/с 480p, $0.10/с 720p, $0.20/с 1080p. Секунды видео-референсов оплачиваются по тому же тарифу",
   price: (_m, p) => wanVideoUsd("happywan", p),
   modes: hwhModes("happy-wan"),
