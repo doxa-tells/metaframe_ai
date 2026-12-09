@@ -50,9 +50,13 @@ export const refVideoSeconds = (p: Record<string, unknown> | undefined): number 
   const d = Number(p?.[REF_VIDEO_SEC]);
   return Number.isFinite(d) && d > 0 ? Math.min(600, d) : 0;
 };
-// Провайдеры, которые берут деньги и за секунды видео-референсов (BytePlus, Alibaba): их сумму считает сервер
-export const billsRefVideo = (m: { provider: ProviderId; kind: Kind }): boolean =>
-  m.kind === "video" && (m.provider === "byteplus" || m.provider === "alibaba");
+// HappyWan у любого поставщика (Alibaba напрямую или Higgsfield): одинаковые пределы и правила оплаты
+export const isHappyWan = (m: { id?: string }): boolean => (m.id ?? "").startsWith("happywan");
+// Модели, у которых оплачиваются и секунды видео-референсов (Seedance у BytePlus, HappyWan): их сумму считает сервер
+export const billsRefVideo = (m: { id?: string; provider: ProviderId; kind: Kind }): boolean =>
+  m.kind === "video" && (m.provider === "byteplus" || m.provider === "alibaba" || isHappyWan(m));
+// Предел одного видео-референса, с: по нему считаем цену, когда длину файла определить не удалось
+export const refVideoMax = (m: { id?: string }): number => (isHappyWan(m) ? 45 : 30);
 
 export type ModelSpec = {
   id: string;
@@ -340,8 +344,12 @@ const HW_RATE: Record<string, { in: Record<string, number>; out: Record<string, 
   "happywan": { in: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 }, out: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 } },
   "happywan-prime": { in: { "480p": 0.0408, "720p": 0.084, "1080p": 0.168 }, out: { "480p": 0.068, "720p": 0.14, "1080p": 0.28 } },
 };
+// Ссылки на референсы HappyWan понимает в виде «Image 1», «Video 1», «Audio 1» (номер — по порядку внутри своего типа).
+// Промпты, написанные под Seedance («@Video1», «@image 2»), приводим к этому виду, иначе модель не свяжет текст с файлами
+export const wanPrompt = (s: string): string => s.replace(/@(image|video|audio)\s*(\d+)/gi,
+  (_s, k: string, n: string) => `${k[0].toUpperCase()}${k.slice(1).toLowerCase()} ${n}`);
 const hwRate = (modelId: string, res: string) => {
-  const r = HW_RATE[modelId] ?? HW_RATE["happywan"];
+  const r = HW_RATE[modelId.replace(/-hf$/, "")] ?? HW_RATE["happywan"];
   return { in: r.in[res] ?? r.in["720p"], out: r.out[res] ?? r.out["720p"] };
 };
 function wanVideoUsd(modelId: string, p: Record<string, unknown>): number {
@@ -403,6 +411,39 @@ const happywanPrime: ModelSpec = {
   description: "Быстрая версия HappyWan: до 45 секунд, звук, до 70 референсов",
   priceNote: "Alibaba Model Studio: $0.068/с 480p, $0.14/с 720p, $0.28/с 1080p. Секунды видео-референсов: $0.041 / $0.084 / $0.168",
   price: (_m, p) => wanVideoUsd("happywan-prime", p),
+};
+
+// ---------- HappyWan через Higgsfield API ----------
+// Та же модель и та же цена, что у Alibaba напрямую (прайс Higgsfield API 09.12.2026: $0.05 / $0.10 / $0.20 за секунду,
+// Prime — $0.068 / $0.14 / $0.28 за результат и $0.0408 / $0.084 / $0.168 за видео-референсы). Подключена, пока Alibaba
+// проверяет аккаунт студии (KYC): когда прямой доступ заработает, решить, какой путь оставить
+const HWH_AR: ParamSpec = { key: "aspect_ratio", label: "Формат", type: "select", default: "16:9",
+  options: [...opts("16:9", "9:16", "1:1", "4:3", "3:4", "21:9"), { value: "auto", label: "Авто" }] };
+const hwhModes = (slug: string): ModeSpec[] => [
+  { ...happywan.modes[0], endpoint: `alibaba/${slug}/reference-to-video`, promptRequired: true, params: [HW_DUR, SD_RES, HWH_AR, SD_AUDIO] },
+  { ...happywan.modes[1], endpoint: `alibaba/${slug}/image-to-video`, promptRequired: true,
+    hint: "Формат берётся из кадра. Опишите в промпте движение и камеру" },
+  { ...happywan.modes[2], endpoint: `alibaba/${slug}/text-to-video`, params: [HW_DUR, SD_RES, HWH_AR, SD_AUDIO] },
+];
+const happywanHf: ModelSpec = {
+  ...happywan,
+  id: "happywan-hf",
+  name: "HappyWan · Higgsfield",
+  provider: "higgsfield",
+  // 09.12.2026: подключена по описанию Higgsfield API, боевого запуска ещё не было. После первой удачной генерации убрать
+  ownerOnly: true,
+  priceNote: "Higgsfield API: $0.05/с 480p, $0.10/с 720p, $0.20/с 1080p. Секунды видео-референсов оплачиваются по тому же тарифу",
+  price: (_m, p) => wanVideoUsd("happywan", p),
+  modes: hwhModes("happy-wan"),
+};
+const happywanPrimeHf: ModelSpec = {
+  ...happywanHf,
+  id: "happywan-prime-hf",
+  name: "HappyWan Prime · Higgsfield",
+  description: happywanPrime.description,
+  priceNote: "Higgsfield API: $0.068/с 480p, $0.14/с 720p, $0.28/с 1080p. Секунды видео-референсов: $0.041 / $0.084 / $0.168",
+  price: (_m, p) => wanVideoUsd("happywan-prime", p),
+  modes: hwhModes("happy-wan-prime"),
 };
 
 // ---------- Kling 4.0 (через Higgsfield API) ----------
@@ -699,7 +740,7 @@ export function buildOmniPlan(req: GenRequest): {
   return { media, text, responseFormat, task };
 }
 
-export const MODELS: ModelSpec[] = [nanoBanana, nanoBananaPro, nanoBananaLite, seedream55, seedreamLite, seedreamPro, seedreamFlash, soul, soulCinema, seedance, seedanceFlash, happywan, happywanPrime, magi, kling, omni, genjutsu, genjutsuLight, seedanceHf];
+export const MODELS: ModelSpec[] = [nanoBanana, nanoBananaPro, nanoBananaLite, seedream55, seedreamLite, seedreamPro, seedreamFlash, soul, soulCinema, seedance, seedanceFlash, happywanHf, happywanPrimeHf, happywan, happywanPrime, magi, kling, omni, genjutsu, genjutsuLight, seedanceHf];
 // Что можно выбрать для новой генерации (без снятых с каталога)
 export const CATALOG: ModelSpec[] = MODELS.filter((m) => !m.retired);
 export const liveModel = (id: string): ModelSpec | undefined => CATALOG.find((m) => m.id === id);
@@ -871,7 +912,7 @@ export function buildHiggsfieldBody(req: GenRequest): { endpoint: string; body: 
   const model = getModel(req.modelId)!;
   const mode = getMode(model, req.modeId);
   const body: Record<string, unknown> = {};
-  const prompt = (req.prompt ?? "").trim();
+  const prompt = isHappyWan(model) ? wanPrompt((req.prompt ?? "").trim()) : (req.prompt ?? "").trim();
   if (prompt) body.prompt = prompt;
   for (const p of mode.params) {
     const v = req.params?.[p.key];
@@ -988,10 +1029,7 @@ export function buildWanBody(req: GenRequest, model: string): Record<string, unk
     for (const u of (inp.video_urls ?? []).filter(Boolean)) media.push({ type: "reference_video", url: u });
     for (const u of (inp.audio_urls ?? []).filter(Boolean)) media.push({ type: "reference_audio", url: u });
   }
-  // HappyWan понимает ссылки на референсы в виде «Image 1», «Video 1», «Audio 1» (номер — по порядку внутри своего типа).
-  // Промпты, написанные под Seedance («@Video1», «@image 2»), приводим к этому виду, иначе модель не свяжет текст с файлами
-  const prompt = (req.prompt ?? "").trim().replace(/@(image|video|audio)\s*(\d+)/gi,
-    (_s, k: string, n: string) => `${k[0].toUpperCase()}${k.slice(1).toLowerCase()} ${n}`);
+  const prompt = wanPrompt((req.prompt ?? "").trim());
   const input: Record<string, unknown> = {};
   if (prompt) input.prompt = prompt;
   if (media.length) input.media = media;

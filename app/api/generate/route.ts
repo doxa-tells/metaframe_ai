@@ -3,7 +3,7 @@ import { createJob, laneOf, newJobId, releaseSlot, reserveSlot } from "@/lib/job
 import { errorResponse, readJsonBody, requestOrigin } from "@/lib/http";
 import { requireCtx } from "@/lib/me";
 import { chargeCredits, ensurePlan, refundCredits } from "@/lib/moderation";
-import { billsRefVideo, getMode, getModel, normalizeRequest, REF_VIDEO_SEC, SRC_DURATION, validateRequest, type GenRequest } from "@/lib/models";
+import { billsRefVideo, isHappyWan, refVideoMax, getMode, getModel, normalizeRequest, REF_VIDEO_SEC, SRC_DURATION, validateRequest, type GenRequest } from "@/lib/models";
 import { creditsFor } from "@/lib/credits";
 import { videoSeconds } from "@/lib/mediaprobe";
 import { isOwnMediaUrl, OWN_MEDIA_ERROR } from "@/lib/storage";
@@ -38,7 +38,7 @@ export async function POST(req: Request) {
     // Seedance у BytePlus и HappyWan у Alibaba: секунды видео-референсов тоже оплачиваются — считаем их на сервере, браузеру не верим.
     // Длину не удалось определить — берём предел одного референса: лучше списать с запасом, чем работать в минус
     const refVideos = billsRefVideo(model) ? (body.inputs.video_urls ?? []).filter(Boolean) : [];
-    const refMax = model.provider === "alibaba" ? 45 : 30;
+    const refMax = refVideoMax(model);
     const { [REF_VIDEO_SEC]: _client, ...cleanParams } = body.params;
     body.params = cleanParams;
     if (refVideos.length) {
@@ -46,7 +46,7 @@ export async function POST(req: Request) {
       const secs = await Promise.all(refVideos.map((u) => videoSeconds(u, requestOrigin(req)).catch(() => null)));
       // HappyWan принимает видео-референсы только до 45 с в сумме — говорим об этом сразу, а не ошибкой провайдера
       const known = secs.reduce<number>((a, x) => a + (x && x > 0 ? x : 0), 0);
-      if (model.provider === "alibaba" && known > 45.5) {
+      if (isHappyWan(model) && known > 45.5) {
         return NextResponse.json({ error: `Видео-референсы HappyWan — не длиннее 45 с в сумме, сейчас ${Math.round(known)} с. Уберите или обрежьте часть` }, { status: 400 });
       }
       body.params = { ...body.params, [REF_VIDEO_SEC]: Math.ceil(secs.reduce<number>((a, x) => a + (x && x > 0 ? x : refMax), 0) * 10) / 10 };

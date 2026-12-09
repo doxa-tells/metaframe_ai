@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
 import type { InputSpec, ModeSpec, ModelSpec, ParamSpec } from "@/lib/models";
-import { billsRefVideo, formatUsd, REF_VIDEO_SEC, SRC_DURATION } from "@/lib/models";
+import { billsRefVideo, refVideoMax, formatUsd, REF_VIDEO_SEC, SRC_DURATION } from "@/lib/models";
 import { listPresetsApi, precheckApi, type Preset } from "@/lib/client";
 import { useApp } from "./AppContext";
 import { Icon } from "./Icon";
@@ -151,7 +151,7 @@ export function VideoPanel(p: Props) {
   // Seedance (BytePlus) и HappyWan (Alibaba) берут деньги и за секунды видео-референсов: считаем их сумму,
   // чтобы цена на кнопке была настоящей. Сервер при запуске пересчитывает её сам
   const billsRef = billsRefVideo(p.model);
-  const refMax = p.model.provider === "alibaba" ? 45 : 30;
+  const refMax = refVideoMax(p.model);
   const refVideoUrls = billsRef ? (p.inputs.video_urls ?? []).filter(Boolean) : [];
   const refVideoSig = refVideoUrls.join("|");
   const refVideoSec = Number(p.params[REF_VIDEO_SEC]) || 0;
