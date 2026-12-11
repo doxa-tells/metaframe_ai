@@ -5,6 +5,7 @@ import path from "path";
 import { createHmac, createHash, createCipheriv, createDecipheriv, randomBytes, randomUUID } from "crypto";
 import { put, list, del } from "@vercel/blob";
 import { BASE } from "./base";
+import { mirrorDelete, mirrorPut } from "./mirror";
 
 // Ссылки на локальные файлы (режим разработки): /studio/api/files/<ключ>; старые — без /studio
 export const LOCAL_PREFIX = `${BASE}/api/files/`;
@@ -75,16 +76,22 @@ export const storageMissing = storageMode === "local" && Boolean(process.env.VER
 const STORAGE_ERROR = "Хранилище не подключено: добавьте STORAGE_URL и STORAGE_SECRET в Vercel → Settings → Environment Variables и сделайте Redeploy";
 
 export async function putFile(pathname: string, body: Body, contentType: string): Promise<string> {
+  return (await writeFile(pathname, body, contentType)).url;
+}
+
+// Запись с меткой версии (etag) из R2 — она нужна копии в Supabase для сверки
+async function writeFile(pathname: string, body: Body, contentType: string): Promise<{ url: string; etag?: string }> {
   if (storageMissing) throw Object.assign(new Error(STORAGE_ERROR), { status: 503 });
   if (useWorker) {
     const isStream = typeof body !== "string" && !Buffer.isBuffer(body);
-    await workerFetch(workerUrl(pathname), {
+    const res = await workerFetch(workerUrl(pathname), {
       method: "PUT",
       headers: { "Content-Type": contentType },
       body: (isStream ? body : typeof body === "string" ? body : new Uint8Array(body)) as BodyInit,
       ...(isStream ? { duplex: "half" } : {}),
     } as RequestInit);
-    return workerUrl(pathname);
+    const etag = ((await res.json().catch(() => ({}))) as { etag?: string }).etag;
+    return { url: workerUrl(pathname), etag };
   }
   if (useBlob) {
     const res = await put(pathname, body as never, {
@@ -94,7 +101,7 @@ export async function putFile(pathname: string, body: Body, contentType: string)
       allowOverwrite: true,
       multipart: typeof body !== "string" && !Buffer.isBuffer(body),
     });
-    return res.url;
+    return { url: res.url };
   }
   const full = path.join(LOCAL_DIR, pathname);
   await fs.mkdir(path.dirname(full), { recursive: true });
@@ -110,11 +117,13 @@ export async function putFile(pathname: string, body: Body, contentType: string)
     }
     await fs.writeFile(full, Buffer.concat(chunks));
   }
-  return `${LOCAL_PREFIX}${pathname}`;
+  return { url: `${LOCAL_PREFIX}${pathname}` };
 }
 
 export async function putJSON(pathname: string, data: unknown): Promise<string> {
-  return putFile(pathname, JSON.stringify(data), "application/json");
+  const r = await writeFile(pathname, JSON.stringify(data), "application/json");
+  mirrorPut(pathname, data, r.etag);
+  return r.url;
 }
 
 export async function listItems(prefix: string, limit = 50, cursor?: string): Promise<{ items: StoredItem[]; cursor?: string }> {
@@ -182,7 +191,9 @@ function encryptPrivate(data: unknown): string {
   return `mfenc1:${iv.toString("base64")}:${c.getAuthTag().toString("base64")}:${enc.toString("base64")}`;
 }
 export async function putPrivateJSON(pathname: string, data: unknown): Promise<string> {
-  return putFile(pathname, encryptPrivate(data), "application/octet-stream");
+  const r = await writeFile(pathname, encryptPrivate(data), "application/octet-stream");
+  mirrorPut(pathname, data, r.etag);
+  return r.url;
 }
 export async function readPrivateJSON<T>(item: StoredItem | string): Promise<T | null> {
   const url = typeof item === "string" ? item : item.url;
@@ -250,6 +261,49 @@ export async function putPrivateJSONIf(pathname: string, data: unknown, ifMatch?
   }).catch((e) => { throw describeNetError(e, "хранилищем R2"); });
   if (r.status === 412) throw Object.assign(new Error("Запись изменена параллельно"), { status: 409, conflict: true });
   if (!r.ok) throw Object.assign(new Error(`Хранилище R2 не ответило (${r.status})`), { status: 502 });
+  mirrorPut(pathname, data, ((await r.json().catch(() => ({}))) as { etag?: string }).etag);
+}
+
+// Для сверки копии: есть ли файл и его метка версии (без чтения содержимого)
+export async function statFile(pathname: string): Promise<{ etag?: string } | null> {
+  if (useWorker) {
+    const r = await fetch(workerUrl(pathname), { method: "HEAD", cache: "no-store", headers: auth() }).catch((e) => { throw describeNetError(e, "хранилищем R2"); });
+    if (r.status === 404) return null;
+    if (!r.ok) throw Object.assign(new Error(`Хранилище R2 не ответило (${r.status})`), { status: 502 });
+    return { etag: r.headers.get("etag")?.replace(/^W\//, "") || undefined };
+  }
+  const { items } = await listItems(pathname, 1);
+  return items.some((i) => i.pathname === pathname) ? {} : null;
+}
+
+// Для сверки копии: содержимое JSON-файла (зашифрованный — расшифровывается) и метка версии; null — файла нет
+export async function readAnyJSON(pathname: string): Promise<{ data: unknown; etag?: string } | null> {
+  let txt: string;
+  let etag: string | undefined;
+  if (useWorker) {
+    const r = await fetch(workerUrl(pathname), { cache: "no-store", headers: auth() }).catch((e) => { throw describeNetError(e, "хранилищем R2"); });
+    if (r.status === 404) return null;
+    if (!r.ok) throw Object.assign(new Error(`Хранилище R2 не ответило (${r.status})`), { status: 502 });
+    txt = await r.text();
+    etag = r.headers.get("etag")?.replace(/^W\//, "") || undefined;
+  } else if (storageMode === "local") {
+    const full = path.join(LOCAL_DIR, pathname);
+    if (!full.startsWith(LOCAL_DIR)) return null;
+    try { txt = await fs.readFile(full, "utf8"); } catch { return null; }
+  } else {
+    const { items } = await listItems(pathname, 1);
+    const it = items.find((i) => i.pathname === pathname);
+    if (!it) return null;
+    const r = await fetch(it.url, { cache: "no-store" });
+    if (!r.ok) return null;
+    txt = await r.text();
+  }
+  if (txt.startsWith("mfenc1:")) {
+    const data = decryptPrivate<unknown>(txt);
+    if (data === null) throw new Error("не расшифровывается");
+    return { data, etag };
+  }
+  return { data: JSON.parse(txt), etag };
 }
 
 // ---------- Чьи это ссылки ----------
@@ -281,13 +335,12 @@ export async function deleteItems(items: StoredItem[]): Promise<void> {
   if (!items.length) return;
   if (useWorker) {
     await Promise.all(items.map((i) => workerFetch(workerUrl(i.pathname), { method: "DELETE" })));
-    return;
-  }
-  if (useBlob) {
+  } else if (useBlob) {
     await del(items.map((i) => i.url));
-    return;
+  } else {
+    await Promise.all(items.map((i) => fs.rm(path.join(LOCAL_DIR, i.pathname), { force: true })));
   }
-  await Promise.all(items.map((i) => fs.rm(path.join(LOCAL_DIR, i.pathname), { force: true })));
+  mirrorDelete(items.map((i) => i.pathname));
 }
 
 export async function readLocalFile(pathname: string): Promise<Buffer | null> {
