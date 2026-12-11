@@ -3,10 +3,11 @@ import { AUTH_COOKIE, readSession } from "./lib/session";
 
 // Открыто без входа: вход и регистрация, правила, вход через Google, ссылки из писем, сброс пароля.
 // /api/cron/sweep — будильник воркера хранилища: внутри проверяется подпись
+// /api/admin/mirror — сверка копии в Supabase: внутри проверяется токен MIRROR_TOKEN или сессия владельца
 const PUBLIC = new Set([
   "/login", "/api/login", "/api/register", "/terms",
   "/api/auth/google", "/api/auth/google/callback", "/api/auth/verify", "/api/auth/reset", "/reset",
-  "/api/cron/sweep",
+  "/api/cron/sweep", "/api/admin/mirror",
   // Гайды: открыты без входа; вторую половину статьи страница отдаёт только вошедшим (см. app/guides)
   "/guides", "/guides/blender",
 ]);
