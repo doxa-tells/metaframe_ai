@@ -27,6 +27,7 @@ Next.js 16 на Vercel (проект `metaframe-ai`, команда doxa-tells, 
 - `proxy.ts` — вход обязателен везде, кроме списка `PUBLIC` и исключений в `matcher`.
 - `lib/session.ts` — сессии и подписанные токены; `lib/authflow.ts`, `lib/mail.ts`, `lib/captcha.ts` — Google, письма, капча; роуты в `app/api/auth/`.
 - `lib/plans.ts` — лимиты по пакету (одновременные генерации, кредиты в сутки, частота).
+- Техработы (переезд на новый сервер): флаг `settings/maintenance.json` (`lib/maintenance.ts`), переключатель — админка, вкладка «Техработы» (`/api/admin/maintenance`). Пока включено, `proxy.ts` пускает только владельца: страницы → `/maintenance`, API → 503 `{maintenance: true}`, вход пользователя закрыт в `/api/login`; открыты `/login`, `/terms`, `/api/cron/sweep` и `/api/admin/mirror`. Флаг читается не чаще раза в 10 с.
 - `public/presentation/` — статическая презентация, открыта без входа: /studio/presentation.
 
 ## Безопасность (не ломать)
