@@ -32,6 +32,8 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error("Нужен вход");
   }
   const data = await res.json().catch(() => ({}));
+  // Включены техработы — перезагрузка покажет экран техработ
+  if (res.status === 503 && (data as { maintenance?: boolean }).maintenance) window.location.reload();
   if (!res.ok) throw new Error((data as { error?: string }).error || `Ошибка ${res.status}`);
   return data as T;
 }

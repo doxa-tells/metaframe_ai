@@ -28,7 +28,7 @@ const ACTION: Record<string, string> = {
   register: "Регистрация", verify: "Личность подтверждена", reject: "Заявка отклонена", warn: "Предупреждение", freeze: "Заморозка",
   unfreeze: "Разморозка", ban: "Блокировка", unban: "Разблокировка", takedown: "Снята генерация", auto_flag: "Модерация провайдера",
   auto_freeze: "Автозаморозка", limit: "Лимит", note: "Заметка", login_blocked: "Вход при бане", password: "Пароль",
-  credit: "Кредиты", payment_claim: "Заявка на оплату", plan: "Пакет",
+  credit: "Кредиты", payment_claim: "Заявка на оплату", plan: "Пакет", maintenance: "Техработы",
 };
 const FILTERS: { id: string; label: string; match: (u: User) => boolean }[] = [
   { id: "pending", label: "На проверке", match: (u) => u.status === "pending" },
@@ -48,8 +48,52 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   return d as T;
 }
 
+type Maint = { on: boolean; message: string; since?: number; defaultMessage: string };
+
+// Техработы: студия закрыта для всех, кроме владельца (переезд на новый сервер)
+function MaintenanceBox({ value, onChange }: { value: Maint | null; onChange: (m: Maint) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (!value) return <div className="muted small pad">Загружаю…</div>;
+  const message = text ?? value.message;
+  async function save(on: boolean) {
+    if (on && !value!.on && !confirm("Закрыть студию для всех пользователей? Войти сможет только владелец.")) return;
+    setBusy(true); setErr(null);
+    try {
+      onChange(await call<Maint>("/api/admin/maintenance", { method: "POST", body: JSON.stringify({ on, message }) }));
+      setText(null);
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="pad" style={{ maxWidth: 640, display: "flex", flexDirection: "column", gap: 12 }}>
+      <div className="row gap8">
+        <h2 style={{ margin: 0 }}>Технические работы</h2>
+        <span className={`st st-${value.on ? "frozen" : "active"}`}>{value.on ? `Включены с ${dt(value.since)}` : "Выключены"}</span>
+      </div>
+      <div className="muted small">
+        Пока режим включён, пользователи видят экран с текстом ниже, вход и регистрация закрыты, API отвечает 503.
+        Владелец работает как обычно. Уже запущенные генерации доводятся до конца, кредиты за неудачные возвращаются.
+        Изменение доходит до всех копий сервера за 10 секунд.
+      </div>
+      <label className="small muted">Текст для пользователей</label>
+      <textarea rows={4} value={message} maxLength={500} onChange={(e) => setText(e.target.value)} />
+      <div className="row gap8">
+        <button className="btn small" disabled={busy} onClick={() => setText(value.defaultMessage)}>Текст по умолчанию</button>
+        {value.on && <button className="btn small" disabled={busy || text === null} onClick={() => save(true)}>Сохранить текст</button>}
+      </div>
+      {err && <div className="banner warn">{err}</div>}
+      <div>
+        {value.on
+          ? <button className="btn accent" disabled={busy} onClick={() => save(false)}>Выключить техработы — открыть студию</button>
+          : <button className="btn danger" disabled={busy} onClick={() => save(true)}>Включить техработы — закрыть студию</button>}
+      </div>
+    </div>
+  );
+}
+
 export function AdminPanel() {
-  const [tab, setTab] = useState<"users" | "log">("users");
+  const [tab, setTab] = useState<"users" | "log" | "maintenance">("users");
   const [users, setUsers] = useState<User[] | null>(null);
   const [filter, setFilter] = useState("pending");
   const [search, setSearch] = useState("");
@@ -57,6 +101,8 @@ export function AdminPanel() {
   const [err, setErr] = useState<string | null>(null);
   const [lookup, setLookup] = useState("");
   const [focusJob, setFocusJob] = useState<string | null>(null);
+  const [maint, setMaint] = useState<Maint | null>(null);
+  useEffect(() => { call<Maint>("/api/admin/maintenance").then(setMaint).catch(() => {}); }, []);
 
   const loadUsers = useCallback(async (fresh = false) => {
     try {
@@ -99,6 +145,7 @@ export function AdminPanel() {
         <div className="seg">
           <button className={tab === "users" ? "on" : ""} onClick={() => setTab("users")}>Пользователи{counts.pending + counts.paid ? <span className="badge">{counts.pending + counts.paid}</span> : null}</button>
           <button className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>Журнал модерации</button>
+          <button className={tab === "maintenance" ? "on" : ""} onClick={() => setTab("maintenance")}>Техработы{maint?.on ? <span className="badge">вкл</span> : null}</button>
         </div>
         <form className="admin-lookup" onSubmit={doLookup}>
           <input type="text" placeholder="Почта, id или ссылка на генерацию" value={lookup} onChange={(e) => setLookup(e.target.value)} />
@@ -107,7 +154,9 @@ export function AdminPanel() {
       </div>
       {err && <div className="banner warn admin-err" onClick={() => setErr(null)}>{err}</div>}
 
-      {tab === "log" ? (
+      {tab === "maintenance" ? (
+        <MaintenanceBox value={maint} onChange={setMaint} />
+      ) : tab === "log" ? (
         <LogList onOpenUser={(uid) => { setTab("users"); setSel(uid); }} />
       ) : (
         <div className={`admin-body ${sel ? "has-sel" : ""}`}>

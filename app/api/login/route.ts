@@ -6,6 +6,7 @@ import { clientIp } from "@/lib/me";
 import { tooMany } from "@/lib/ratelimit";
 import { readJsonBody } from "@/lib/http";
 import { CAPTCHA_ERROR, captchaOn, verifyCaptcha } from "@/lib/captcha";
+import { getMaintenance } from "@/lib/maintenance";
 import { LOGIN_CAPS, endSession, loginFailed, loginFails, loginKeys, sameSecret, startSession } from "@/lib/authflow";
 
 const pause = () => new Promise((r) => setTimeout(r, 600));
@@ -40,6 +41,10 @@ export async function POST(req: Request) {
     res.cookies.set(AUTH_COOKIE, await signSession({ uid: "", role: "admin", ver: 0 }, 30), cookieOptions(30));
     return res;
   }
+
+  // Техработы: входит только владелец (по паролю без почты)
+  const m = await getMaintenance();
+  if (m.on) return NextResponse.json({ error: m.message, maintenance: true }, { status: 503 });
 
   const user = await findByEmail(email);
   // У аккаунта без пароля (вход через Google) хэша нет — проверка честно возвращает «нет»
