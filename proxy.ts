@@ -8,14 +8,14 @@ import { getMaintenance } from "./lib/maintenance";
 const PUBLIC = new Set([
   "/login", "/api/login", "/api/register", "/terms",
   "/api/auth/google", "/api/auth/google/callback", "/api/auth/verify", "/api/auth/reset", "/reset",
-  "/api/cron/sweep", "/api/admin/mirror", "/api/admin/env-export",
+  "/api/cron/sweep", "/api/admin/mirror",
   // Гайды: открыты без входа; вторую половину статьи страница отдаёт только вошедшим (см. app/guides)
   "/guides", "/guides/blender",
 ]);
 
 // Открыто и во время техработ: вход (владельцу; пользователя /api/login сам не пустит), правила,
 // будильник задач (доводит запущенные генерации) и сверка копии в Supabase
-const OPEN_IN_MAINTENANCE = new Set(["/login", "/api/login", "/terms", "/api/cron/sweep", "/api/admin/mirror", "/api/admin/env-export"]);
+const OPEN_IN_MAINTENANCE = new Set(["/login", "/api/login", "/terms", "/api/cron/sweep", "/api/admin/mirror"]);
 
 // Техработы: страницы показывают экран техработ, API отвечает 503 с пометкой maintenance (клиент перезагрузит страницу)
 function closed(req: NextRequest, message: string) {
